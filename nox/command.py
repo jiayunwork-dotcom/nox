@@ -29,9 +29,16 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
     from typing import IO, Any
 
+    from nox._budget import CommandBudget
     from nox._install_env import InstallEnvPermit
 
-__all__ = ["CommandFailed", "ExternalType", "run", "which"]
+__all__ = [
+    "CommandBudgetExceeded",
+    "CommandFailed",
+    "ExternalType",
+    "run",
+    "which",
+]
 
 _PLATFORM = sys.platform
 
@@ -49,6 +56,14 @@ class CommandFailed(Exception):
     def __init__(self, reason: str | None = None) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+class CommandBudgetExceeded(CommandFailed):
+    """Raised when a session's shared ``command_budget`` has been exhausted.
+
+    This is a :class:`CommandFailed` subclass, so existing session error
+    handling (and ``pytest.raises(nox.command.CommandFailed)``) applies.
+    """
 
 
 def which(
@@ -101,6 +116,7 @@ def run(
     interrupt_timeout: float | None = ...,
     terminate_timeout: float | None = ...,
     install_permit: InstallEnvPermit | None = ...,
+    budget: CommandBudget | None = ...,
 ) -> str: ...
 
 
@@ -119,6 +135,7 @@ def run(
     interrupt_timeout: float | None = ...,
     terminate_timeout: float | None = ...,
     install_permit: InstallEnvPermit | None = ...,
+    budget: CommandBudget | None = ...,
 ) -> bool: ...
 
 
@@ -137,6 +154,7 @@ def run(
     interrupt_timeout: float | None = ...,
     terminate_timeout: float | None = ...,
     install_permit: InstallEnvPermit | None = ...,
+    budget: CommandBudget | None = ...,
 ) -> str | bool: ...
 
 
@@ -154,8 +172,15 @@ def run(
     interrupt_timeout: float | None = DEFAULT_INTERRUPT_TIMEOUT,
     terminate_timeout: float | None = DEFAULT_TERMINATE_TIMEOUT,
     install_permit: InstallEnvPermit | None = None,
+    budget: CommandBudget | None = None,
 ) -> str | bool:
     """Run a command-line program."""
+
+    # Refuse a budgeted call as soon as the shared budget is exhausted. The
+    # launch layer repeats this check immediately before Popen so that a
+    # launch racing the exhaustion is still tracked and stopped.
+    if budget is not None:
+        budget.gate_launch()
 
     if success_codes is None:
         success_codes = [0]
@@ -200,6 +225,8 @@ def run(
     }
     if install_permit is not None:
         popen_kwargs["install_permit"] = install_permit
+    if budget is not None:
+        popen_kwargs["budget"] = budget
 
     try:
         return_code, output = popen(

@@ -10,6 +10,16 @@ New features:
   commands via one-time ``session.install_env()`` permits. The option is
   validated at decoration time and is supported on Linux with the
   ``virtualenv`` backend only.
+* Add ``command_budget`` to ``@nox.session`` for a shared, monotonic-clock
+  millisecond budget across the ``session.run``, ``session.run_always``,
+  ``session.run_install`` and ``session.install`` commands of one execution.
+  Invalid values (including booleans) raise ``ValueError`` at decoration
+  time; the option is supported on Linux with the ``virtualenv`` backend
+  only. Exhaustion stops and waits for still-running budgeted child processes,
+  refuses new launches with ``nox.command.CommandBudgetExceeded`` (a
+  ``CommandFailed`` subclass), and fails the session (and its ``requires``
+  dependents) even when the error is caught. The ``nox --report`` JSON gains a
+  ``command_budget_exhausted`` boolean for budget-enabled sessions.
 
 
 ## 2025.05.01

@@ -76,6 +76,7 @@ class Func(FunctionDecorator):
         should_warn: Mapping[str, Any] | None = None,
         tags: Sequence[str] | None = None,
         install_only_env: Sequence[str] | tuple[str, ...] | None = None,
+        command_budget: int | None = None,
         *,
         default: bool = True,
         requires: Sequence[str] | None = None,
@@ -94,6 +95,10 @@ class Func(FunctionDecorator):
         self.install_only_env = install_only_env
         self.default = default
         self.requires = list(requires or [])
+        # The public ``nox.session`` decorator validates this as a positive
+        # integer number of milliseconds (or None); direct construction paths
+        # are re-validated when the session runner prepares its budget.
+        self.command_budget = command_budget
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         return self.func(*args, **kwargs)
@@ -113,6 +118,7 @@ class Func(FunctionDecorator):
             self.install_only_env,
             default=self.default,
             requires=self._requires,
+            command_budget=self.command_budget,
         )
 
     @property
@@ -169,6 +175,7 @@ class Call(Func):
             func.install_only_env,
             default=func.default,
             requires=func.requires,
+            command_budget=func.command_budget,
         )
         self.call_spec = call_spec
         self.session_signature = session_signature

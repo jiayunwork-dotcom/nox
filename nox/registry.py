@@ -19,6 +19,7 @@ import copy
 import functools
 from typing import TYPE_CHECKING, Any, Callable, overload
 
+from ._budget import validate_command_budget
 from ._decorators import Func
 from ._install_env import validate_install_only_env
 
@@ -55,6 +56,7 @@ def session_decorator(
     venv_params: Sequence[str] = ...,
     tags: Sequence[str] | None = ...,
     install_only_env: Sequence[str] | tuple[str, ...] | None = ...,
+    command_budget: int | None = ...,
     *,
     default: bool = ...,
     requires: Sequence[str] | None = ...,
@@ -72,15 +74,17 @@ def session_decorator(
     venv_params: Sequence[str] = (),
     tags: Sequence[str] | None = None,
     install_only_env: Sequence[str] | tuple[str, ...] | None = None,
+    command_budget: int | None = None,
     *,
     default: bool = True,
     requires: Sequence[str] | None = None,
 ) -> Func | Callable[[RawFunc | Func], Func]:
     """Designate the decorated function as a session."""
-    # Validate the option as early as possible -- including when the decorator
+    # Validate the options as early as possible -- including when the decorator
     # factory is called with arguments but the resulting decorator has not yet
     # been applied to a function.
     install_only_env = validate_install_only_env(install_only_env)
+    command_budget = validate_command_budget(command_budget)
 
     # If `func` is provided, then this is the decorator call with the function
     # being sent as part of the Python syntax (`@nox.session`).
@@ -102,6 +106,7 @@ def session_decorator(
             install_only_env=install_only_env,
             default=default,
             requires=requires,
+            command_budget=command_budget,
         )
 
     if py is not None and python is not None:
@@ -127,6 +132,7 @@ def session_decorator(
         install_only_env=install_only_env,
         default=default,
         requires=requires,
+        command_budget=command_budget,
     )
     _REGISTRY[name or func.__name__] = fn
     return fn

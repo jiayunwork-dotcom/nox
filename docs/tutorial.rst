@@ -389,6 +389,8 @@ You can also pass the notified session positional arguments:
 
 Note that this will only have the desired effect if selecting sessions to run via the ``--session/-s`` flag. If you simply run ``nox``, all selected sessions will be run.
 
+.. _requires-sessions:
+
 Requiring sessions
 ------------------
 

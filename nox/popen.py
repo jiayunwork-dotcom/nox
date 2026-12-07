@@ -18,6 +18,7 @@ import contextlib
 import locale
 import subprocess
 import sys
+import time
 from typing import IO, TYPE_CHECKING
 
 from nox._install_env import get_active_guard
@@ -25,6 +26,7 @@ from nox._install_env import get_active_guard
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
+    from nox._budget import CommandBudget
     from nox._install_env import InstallEnvPermit
 
 __all__ = [
@@ -89,6 +91,7 @@ def popen(
     interrupt_timeout: float | None = DEFAULT_INTERRUPT_TIMEOUT,
     terminate_timeout: float | None = DEFAULT_TERMINATE_TIMEOUT,
     install_permit: InstallEnvPermit | None = None,
+    budget: CommandBudget | None = None,
 ) -> tuple[int, str]:
     if silent and stdout is not None:
         msg = (
@@ -99,6 +102,12 @@ def popen(
 
     if silent:
         stdout = subprocess.PIPE
+
+    # Refuse a new actual launch once the shared command budget is exhausted.
+    # This check is immediately before Popen; the budget register step below
+    # closes the race where exhaustion happens while Popen is in flight.
+    if budget is not None:
+        budget.gate_launch()
 
     if install_permit is not None:
         # Claim the one-time permit and compute the environment carrying the
@@ -125,15 +134,39 @@ def popen(
             env = guard.strip_env(env)
         proc = subprocess.Popen(args, env=env, stdout=stdout, stderr=stderr)
 
+    # Timing starts when the direct child has been successfully created.
+    start_ns = time.monotonic_ns()
+    budget_record = (
+        budget.register(proc, start_ns, terminate_timeout=terminate_timeout)
+        if budget is not None
+        else None
+    )
+
     try:
-        out, _err = proc.communicate()
-        sys.stdout.flush()
+        try:
+            out, _err = proc.communicate()
+            sys.stdout.flush()
 
-    except KeyboardInterrupt:
-        out, _err = shutdown_process(proc, interrupt_timeout, terminate_timeout)
-        if proc.returncode != 0:
-            raise
+        except KeyboardInterrupt:
+            out, _err = shutdown_process(proc, interrupt_timeout, terminate_timeout)
+            if proc.returncode != 0:
+                raise
 
-    return_code = proc.wait()
+        # ``wait`` obtains the final exit status; timing ends there.
+        return_code = proc.wait()
+    finally:
+        end_ns = time.monotonic_ns()
+        if budget_record is not None and budget is not None:
+            try:
+                # Adds the exact elapsed duration to the shared total and, if
+                # the budget was reached, stops all still-running commands.
+                budget.complete(budget_record, end_ns - budget_record.start_ns)
+            finally:
+                budget_record.cancel_escalation()
+
+    if budget is not None and budget_record is not None:
+        # Raises CommandBudgetExceeded when this child was stopped by budget
+        # enforcement; normal completions return their code and output below.
+        budget.raise_if_stopped(budget_record)
 
     return return_code, decode_output(out) if out else ""

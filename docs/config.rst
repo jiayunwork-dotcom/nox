@@ -477,6 +477,25 @@ through a one-time permit from :meth:`Session.install_env`. See
 :ref:`the usage guide <install-only-env>` for the full contract and a
 private-index Noxfile recipe.
 
+.. _session-command-budget:
+
+Sharing a time budget across commands
+-------------------------------------
+
+Sessions can set ``command_budget=<positive integer milliseconds>`` to give
+all ``session.run``, ``session.run_always``, ``session.run_install`` and
+``session.install`` calls in one execution a shared monotonic-clock budget.
+Invalid values (including booleans) raise ``ValueError`` at decoration time,
+and the feature is only supported on Linux with the ``virtualenv`` backend;
+other combinations fail the session before the environment is created. When
+the budget is exhausted, running direct child processes are stopped and
+waited for, further launches raise ``nox.command.CommandBudgetExceeded`` (a
+``CommandFailed`` subclass), and the session is marked failed even if the
+error is caught. The ``nox --report`` JSON adds a
+``command_budget_exhausted`` boolean for budget-enabled sessions. See
+:ref:`the usage guide <command-budget>` for the full semantics and Noxfile
+recipes.
+
 The pyproject.toml helpers
 --------------------------
 

@@ -511,6 +511,127 @@ variable name and deliver it with ``session.run_install``:
         )
 
 
+.. _command-budget:
+
+Sharing one time budget across a session's commands
+---------------------------------------------------
+
+A shared CI job often runs several time-consuming commands inside a single
+session (installing dependencies, running tests, building artifacts). Without
+a limit, one slow command can consume the whole job's time allowance. The
+``command_budget`` argument of :func:`@nox.session <nox.session>` gives *one*
+millisecond budget that is shared by every command started during one
+execution of the session:
+
+.. code-block:: python
+
+    import nox
+
+    @nox.session(command_budget=120_000)  # 120 seconds, in milliseconds
+    def tests(session: nox.Session) -> None:
+        session.install("-r", "requirements.txt")
+        session.run("pytest", "-q")
+        session.run("python", "-m", "build")
+
+The value must be a positive integer number of milliseconds. Booleans
+(including ``True``/``False``, which are integers in Python) and any other
+invalid value (floats, strings, zero, negative numbers, ...) raise
+``ValueError`` while the Noxfile is being decorated. Omitting the argument or
+passing ``None`` keeps the historical behavior with no budget.
+
+The budget is shared by the commands started through
+:meth:`session.run <nox.sessions.Session.run>`,
+:meth:`session.run_always <nox.sessions.Session.run_always>`,
+:meth:`session.run_install <nox.sessions.Session.run_install>` and
+:meth:`session.install <nox.sessions.Session.install>` (``run_always`` is an
+alias for ``run_install``). Each command is timed with a monotonic clock from
+the successful creation of its direct child process until Nox obtains its
+exit status, and its exact elapsed time (nanosecond precision; the total is
+never rounded to whole milliseconds) is added to the shared total. When several
+commands run concurrently (for example from threads started by the session
+function), their overlapping durations are counted separately and parallel
+execution is still allowed.
+
+The following are **not** charged to the budget:
+
+- creation or checking of the virtual environment (which launches its own
+  subprocesses before the session callback runs);
+- the session callback itself and Python callables passed to ``session.run``;
+- installs and commands skipped by ``--install-only``, ``--no-install`` or
+  the reused-environment rules;
+- launch failures (for example a missing executable or a failure before the
+  child process is created).
+
+Each execution of a session gets a fresh budget: running the same session
+again (or executing its ``SessionRunner`` a second time) starts the total at
+zero.
+
+This feature is only supported on Linux with the ``virtualenv`` backend (the
+default). On another platform, or with another backend such as ``venv``,
+``uv``, ``conda``/``mamba``/``micromamba`` or ``--no-venv``/``python=False``,
+the session is judged failed before the virtual environment is created.
+
+Enforcement and failure semantics
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+When the accumulated command time reaches the budget, Nox stops the direct
+child processes of the budgeted calls that are still running and waits for
+them to exit before the corresponding calls return. Children whose launch was
+started just before exhaustion but only started successfully afterwards are
+stopped and waited for as well. Once the budget is exhausted, no new actual
+subprocess is started; affected calls raise
+``nox.command.CommandBudgetExceeded``, which is a subclass of
+``nox.command.CommandFailed`` and can therefore be caught as ``CommandFailed``
+as well.
+
+A command that had already obtained its exit status before the budget was
+reached keeps its normal return value and output handling; in particular, the
+command whose accounting crosses the limit is allowed to finish normally.
+Because the budget is a *total* of elapsed command time, a single sequential
+command that runs longer than the remaining budget is charged its full
+duration when it exits; the session is then marked failed because the budget
+was exhausted, and any later command is refused.
+
+Calls to the four budgeted methods made after the session callback has
+returned raise ``RuntimeError``. When the callback finishes while calls
+are still in flight (typically commands running in user-spawned threads), Nox
+waits for all of them to complete before deciding the session result.
+
+Exhaustion always makes the session result failed, even if the callback catches
+``CommandBudgetExceeded`` (or any other budget error) and returns normally.
+Sessions that :ref:`require <requires-sessions>` an exhausted session are
+therefore aborted and do not run. With ``nox --report PATH``, each
+budget-enabled session object in the report gains a boolean
+``command_budget_exhausted`` field recording whether that execution reached
+its limit:
+
+.. code-block:: json
+
+    {
+      "name": "tests",
+      "result": "failed",
+      "result_code": 0,
+      "signatures": ["tests"],
+      "command_budget_exhausted": true
+    }
+
+A typical CI Noxfile can use the budget as a coarse shared guard for the
+whole session while still letting the callback react to the enforcement
+error, for example to print a clearer message:
+
+.. code-block:: python
+
+    import nox
+
+    @nox.session(command_budget=300_000)
+    def ci(session: nox.Session) -> None:
+        try:
+            session.install("pytest")
+            session.run("pytest", "tests", "-q")
+        except nox.command.CommandBudgetExceeded:
+            session.error("The session exceeded its shared 300 s command budget")
+
+
 Forcing non-interactive behavior
 --------------------------------
 

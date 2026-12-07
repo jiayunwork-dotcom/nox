@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import enum
+import functools
 import hashlib
 import os
 import pathlib
@@ -32,6 +33,7 @@ from typing import (
 
 import nox.command
 import nox.virtualenv
+from nox._budget import CommandBudget, prepare_command_budget
 from nox._install_env import (
     InstallEnvPermit,
     InstallOnlyEnvGuard,
@@ -179,6 +181,30 @@ class _WorkingDirContext:
         os.chdir(self._prev_working_dir)
 
 
+def _budgeted_session_call(
+    func: Callable[..., Any],
+) -> Callable[..., Any]:
+    """Wrap one of the four budgeted ``Session`` entry points.
+
+    For sessions with an active :class:`~nox._budget.CommandBudget`, the call is
+    registered as in-flight for the whole method body: calls made after the
+    session callback has ended raise ``RuntimeError``, and
+    :meth:`SessionRunner.execute` waits for every in-flight call to finish
+    before judging the session result. Sessions without a budget keep their
+    exact original behavior.
+    """
+
+    @functools.wraps(func)
+    def wrapper(self: Session, *args: Any, **kwargs: Any) -> Any:
+        budget = self._command_budget
+        if budget is None:
+            return func(self, *args, **kwargs)
+        with budget.call_scope():
+            return func(self, *args, **kwargs)
+
+    return wrapper
+
+
 class Session:
     """The Session object is passed into each user-defined session function.
 
@@ -190,6 +216,17 @@ class Session:
 
     def __init__(self, runner: SessionRunner) -> None:
         self._runner = runner
+
+    @property
+    def _command_budget(self) -> CommandBudget | None:
+        """The active per-execution command budget, if this session enabled one.
+
+        Returns ``None`` for sessions without ``command_budget`` and for
+        lightweight test doubles that do not carry a real
+        :class:`CommandBudget`.
+        """
+        budget = self._runner.command_budget
+        return budget if isinstance(budget, CommandBudget) else None
 
     @property
     def __dict__(self) -> dict[str, SessionRunner]:  # type: ignore[override]
@@ -374,6 +411,7 @@ class Session:
             logger.exception(f"Function {func!r} raised {e!r}.")
             raise nox.command.CommandFailed() from e
 
+    @_budgeted_session_call
     def run(
         self,
         *args: str | os.PathLike[str],
@@ -512,8 +550,10 @@ class Session:
             stderr=stderr,
             interrupt_timeout=interrupt_timeout,
             terminate_timeout=terminate_timeout,
+            budget=self._command_budget,
         )
 
+    @_budgeted_session_call
     def run_install(
         self,
         *args: str | os.PathLike[str],
@@ -605,6 +645,8 @@ class Session:
         }
         if install_env is not None:
             run_kwargs["install_env"] = install_env
+        if self._command_budget is not None:
+            run_kwargs["budget"] = self._command_budget
 
         return self._run(*args, **run_kwargs)
 
@@ -657,6 +699,7 @@ class Session:
         interrupt_timeout: float | None,
         terminate_timeout: float | None,
         install_env: InstallEnvPermit | None = None,
+        budget: CommandBudget | None = None,
     ) -> Any:
         """Like run(), except that it runs even if --install-only is provided."""
         # Legacy support - run a function given.
@@ -727,6 +770,8 @@ class Session:
         }
         if install_env is not None:
             run_kwargs["install_permit"] = install_env
+        if budget is not None:
+            run_kwargs["budget"] = budget
 
         return nox.command.run(args, **run_kwargs)
 
@@ -841,6 +886,7 @@ class Session:
             terminate_timeout=terminate_timeout,
         )
 
+    @_budgeted_session_call
     def install(
         self,
         *args: str,
@@ -946,6 +992,8 @@ class Session:
         }
         if install_env is not None:
             run_kwargs["install_env"] = install_env
+        if self._command_budget is not None:
+            run_kwargs["budget"] = self._command_budget
 
         self._run(*cmd, *args, **run_kwargs)
 
@@ -1031,6 +1079,11 @@ class SessionRunner:
         # execute() before the virtualenv is created or checked. None means the
         # session did not opt into install-only environment isolation.
         self.install_only_guard: InstallOnlyEnvGuard | None = None
+        # The shared command time budget for the current execution, created in
+        # execute() before the virtualenv is created. None means the session
+        # did not opt into command_budget (or the platform/backend gate
+        # rejected the configuration before a budget was created).
+        self.command_budget: CommandBudget | None = None
 
         if getattr(func, "parametrize", None):
             self.multi = True
@@ -1194,15 +1247,41 @@ class SessionRunner:
             self.install_only_guard = prepare_install_only_guard(
                 self.global_config, self.func
             )
+            # Validate the budget value and the Linux/virtualenv support
+            # contract, and create this execution's fresh shared budget before
+            # any environment subprocess is launched.
+            self.command_budget = prepare_command_budget(self.global_config, self.func)
 
             with install_only_env_scope(self.install_only_guard), _chdir(cwd):
                 self._create_venv()
                 session = Session(self)
                 session.env["NOX_CURRENT_SESSION"] = session.name
-                self.func(session)
+                try:
+                    self.func(session)
+                finally:
+                    # The callback has ended. Close the gate so calls issued
+                    # afterwards raise RuntimeError, then wait for any calls
+                    # that were already initiated (possibly from user threads
+                    # running commands in parallel) to finish before the
+                    # session result is judged.
+                    if self.command_budget is not None:
+                        self.command_budget.finish_callback()
 
-            # Nothing went wrong; return a success.
-            self.result = Result(self, Status.SUCCESS)
+            if self.command_budget is not None and self.command_budget.exhausted:
+                # Exhaustion is a session-level failure even when the callback
+                # caught CommandBudgetExceeded (or any other budget error) and
+                # returned normally. Dependents see this result as failed and
+                # therefore do not run.
+                self.result = Result(
+                    self,
+                    Status.FAILED,
+                    reason=(
+                        f"Command budget of {self.func.command_budget} ms was exhausted"
+                    ),
+                )
+            else:
+                # Nothing went wrong; return a success.
+                self.result = Result(self, Status.SUCCESS)
 
         except nox.virtualenv.InterpreterNotFound as exc:
             if self.global_config.error_on_missing_interpreters:
@@ -1218,6 +1297,13 @@ class SessionRunner:
 
         except _SessionSkip as exc:
             self.result = Result(self, Status.SKIPPED, reason=str(exc))
+
+        except nox.command.CommandBudgetExceeded as exc:
+            logger.error(str(exc))
+            reason = exc.reason or str(exc)
+            if reason.endswith("."):
+                reason = reason[:-1]
+            self.result = Result(self, Status.FAILED, reason=reason)
 
         except nox.command.CommandFailed:
             self.result = Result(self, Status.FAILED)
@@ -1291,10 +1377,16 @@ class Result:
         Returns:
             dict: The serialized result.
         """
-        return {
+        serialized: dict[str, Any] = {
             "args": getattr(self.session.func, "call_spec", {}),
             "name": self.session.name,
             "result": self.status.name.lower(),
             "result_code": self.status.value,
             "signatures": self.session.signatures,
         }
+        if getattr(self.session.func, "command_budget", None) is not None:
+            budget = getattr(self.session, "command_budget", None)
+            serialized["command_budget_exhausted"] = bool(
+                budget is not None and budget.exhausted
+            )
+        return serialized

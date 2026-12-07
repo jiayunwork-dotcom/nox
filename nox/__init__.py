@@ -21,12 +21,14 @@ from nox._cli import main
 from nox._options import noxfile_options as options
 from nox._parametrize import Param as param  # noqa: N813
 from nox._parametrize import parametrize_decorator as parametrize
+from nox.command import CommandBudgetExceeded
 from nox.registry import session_decorator as session
 from nox.sessions import InstallEnvPermit, Session
 
 needs_version: str | None = None
 
 __all__ = [
+    "CommandBudgetExceeded",
     "InstallEnvPermit",
     "Session",
     "main",
