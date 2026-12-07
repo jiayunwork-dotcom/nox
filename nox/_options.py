@@ -531,6 +531,19 @@ options.add_options(
         completer=argcomplete.completers.DirectoriesCompleter(),  # type: ignore[no-untyped-call]
     ),
     _option_set.Option(
+        "isolated_envdirs",
+        "--isolated-envdirs",
+        group=options.groups["environment"],
+        action="store_true",
+        default=False,
+        help=(
+            "Give every session its own virtualenv directory inside --envdir,"
+            " keyed by the Noxfile path and the full session signature, with"
+            " per-directory locking. Only supported on Linux with the"
+            " 'virtualenv' backend."
+        ),
+    ),
+    _option_set.Option(
         "extra_pythons",
         "--extra-pythons",
         "--extra-python",

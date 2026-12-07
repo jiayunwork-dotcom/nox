@@ -349,6 +349,65 @@ By default Nox stores virtualenvs in ``./.nox``, however, you can change this us
     nox --envdir /tmp/envs
 
 
+.. _opt-isolated-envdirs:
+
+Isolating virtualenv directories per session
+--------------------------------------------
+
+In the default layout Nox derives each session's environment directory from
+its friendly name, folding characters such as spaces and dashes into a single
+normalized form. Two different sessions -- for example ``cheese list`` and
+``cheese-list`` -- can therefore end up sharing one directory, and the second
+session may silently reuse (and, with ``-R``, skip installing into) an
+environment that was created for the first one.
+
+Use ``--isolated-envdirs`` together with ``--envdir`` to give every session a
+dedicated environment directory instead:
+
+.. code-block:: console
+
+    nox --isolated-envdirs --envdir /tmp/envs -s tests
+
+With the option enabled, the directory name is derived from the Noxfile's
+symlink-resolved absolute path and the session's fully expanded signature
+(for example ``tests-3.12(django='2.0')``). The mapping is deterministic:
+
+- The same session always uses the same directory, no matter which ``-s``
+  spelling selected it, whether it runs alone or alongside other sessions,
+  and across Nox restarts and environment rebuilds.
+- Different sessions, or identically named sessions from different Noxfiles,
+  always use different directories.
+
+Directories left behind by older Nox versions (or anything else without a
+verifiable ownership record) are never deleted, modified, or used to run
+commands; if ownership cannot be reliably read or established, the session
+fails before its environment is created and before the session function
+runs. Ownership records and lock files live in an ``.isolated-envdirs``
+metadata subdirectory of ``--envdir``.
+
+Concurrent Nox processes are serialized per environment: a process that
+finds its session's directory busy waits until the other process finishes
+that session before checking, cleaning, or using the environment. The lock
+is released automatically if the holding Nox process and the commands it
+launched exit, so a crashed run never blocks later runs. Sessions with
+different ownership run in parallel, and rebuilding one never touches
+another's environment or temporary files. :meth:`session.create_tmp()
+<nox.sessions.Session.create_tmp>` returns a ``tmp`` directory inside the
+session's own environment directory.
+
+``--no-install`` behaves as before: ``session.install()`` and
+``session.run_install()`` are only skipped when the environment is actually
+being reused -- meaning its ownership matches and it passes the usual
+compatibility checks.
+
+This option is only supported on Linux with the ``virtualenv`` backend (the
+default). Sessions using another backend (``venv``, ``uv``,
+``conda``/``mamba``/``micromamba``, or ``--no-venv``/``python=False``) fail
+before their environment is created and before the session function runs,
+and Nox exits with a non-zero status. When ``--isolated-envdirs`` is not
+passed, directory layout and environment reuse are completely unchanged.
+
+
 Skipping everything but install commands
 ----------------------------------------
 

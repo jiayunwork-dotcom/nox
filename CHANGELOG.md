@@ -10,6 +10,13 @@ New features:
   commands via one-time ``session.install_env()`` permits. The option is
   validated at decoration time and is supported on Linux with the
   ``virtualenv`` backend only.
+* Add ``--isolated-envdirs`` for giving every session its own virtualenv
+  directory inside ``--envdir``, keyed by the Noxfile's resolved path and the
+  full session signature, so similarly named sessions (e.g. ``cheese list``
+  and ``cheese-list``) can no longer share or reuse each other's environment.
+  Isolated directories carry ownership records and per-directory locks for
+  concurrent Nox processes. The option is supported on Linux with the
+  ``virtualenv`` backend only.
 
 
 ## 2025.05.01

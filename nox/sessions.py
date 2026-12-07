@@ -38,6 +38,12 @@ from nox._install_env import (
     install_only_env_scope,
     prepare_install_only_guard,
 )
+from nox._isolated_env import (
+    IsolatedEnvdirsError,
+    compute_isolated_envdir,
+    isolated_envdirs_scope,
+    prepare_isolated_envdir,
+)
 from nox.logger import logger
 from nox.popen import DEFAULT_INTERRUPT_TIMEOUT, DEFAULT_TERMINATE_TIMEOUT
 from nox.virtualenv import (
@@ -1059,6 +1065,12 @@ class SessionRunner:
 
     @property
     def envdir(self) -> str:
+        if getattr(self.global_config, "isolated_envdirs", False):
+            return compute_isolated_envdir(
+                os.fspath(self.global_config.envdir),
+                self.global_config.noxfile,
+                self.friendly_name,
+            )
         return _normalize_path(self.global_config.envdir, self.friendly_name)
 
     def get_direct_dependencies(
@@ -1195,7 +1207,17 @@ class SessionRunner:
                 self.global_config, self.func
             )
 
-            with install_only_env_scope(self.install_only_guard), _chdir(cwd):
+            # When --isolated-envdirs is enabled, validate that this session
+            # supports it and prepare the isolated environment directory's
+            # lock and ownership record. This must happen before the
+            # virtualenv is created or checked.
+            isolated_envdir = prepare_isolated_envdir(
+                self.global_config, self.func, self.friendly_name
+            )
+
+            with install_only_env_scope(
+                self.install_only_guard
+            ), isolated_envdirs_scope(isolated_envdir), _chdir(cwd):
                 self._create_venv()
                 session = Session(self)
                 session.env["NOX_CURRENT_SESSION"] = session.name
@@ -1221,6 +1243,10 @@ class SessionRunner:
 
         except nox.command.CommandFailed:
             self.result = Result(self, Status.FAILED)
+
+        except IsolatedEnvdirsError as exc:
+            logger.error(str(exc))
+            self.result = Result(self, Status.FAILED, reason=str(exc))
 
         except KeyboardInterrupt:
             logger.error(f"Session {self.friendly_name} interrupted.")
