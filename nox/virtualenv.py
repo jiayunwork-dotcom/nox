@@ -53,6 +53,7 @@ __all__ = [
     "find_uv",
     "get_virtualenv",
     "get_virtualenv",
+    "resolve_backend",
     "uv_install_python",
     "uv_install_python",
     "uv_version",
@@ -746,14 +747,13 @@ OPTIONAL_VENVS = {
 }
 
 
-def get_virtualenv(
-    *backends: str,
-    envdir: str,
-    reuse_existing: bool,
-    interpreter: Python = None,
-    venv_params: Sequence[str] = (),
-) -> ProcessEnv:
-    # Support fallback backends
+def resolve_backend(*backends: str) -> str:
+    """Resolve the effective backend from a possibly-fallback list.
+
+    This applies the same validation and availability selection as
+    :func:`get_virtualenv` without constructing the environment, allowing
+    callers to check backend support before any subprocess is launched.
+    """
     for bk in backends:
         if bk not in ALL_VENVS:
             msg = f"Expected venv_backend one of {sorted(ALL_VENVS)!r}, but got {bk!r}."
@@ -766,11 +766,20 @@ def get_virtualenv(
 
     for bk in backends:
         if OPTIONAL_VENVS.get(bk, True):
-            backend = bk
-            break
-    else:
-        msg = f"No backends present, looked for {backends!r}."
-        raise ValueError(msg)
+            return bk
+
+    msg = f"No backends present, looked for {backends!r}."
+    raise ValueError(msg)
+
+
+def get_virtualenv(
+    *backends: str,
+    envdir: str,
+    reuse_existing: bool,
+    interpreter: Python = None,
+    venv_params: Sequence[str] = (),
+) -> ProcessEnv:
+    backend = resolve_backend(*backends)
 
     if backend == "none" or interpreter is False:
         return ALL_VENVS["none"]()

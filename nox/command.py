@@ -27,7 +27,9 @@ from nox.popen import DEFAULT_INTERRUPT_TIMEOUT, DEFAULT_TERMINATE_TIMEOUT, pope
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
-    from typing import IO
+    from typing import IO, Any
+
+    from nox._install_env import InstallEnvPermit
 
 __all__ = ["CommandFailed", "ExternalType", "run", "which"]
 
@@ -98,6 +100,7 @@ def run(
     stderr: int | IO[str] | None = ...,
     interrupt_timeout: float | None = ...,
     terminate_timeout: float | None = ...,
+    install_permit: InstallEnvPermit | None = ...,
 ) -> str: ...
 
 
@@ -115,6 +118,7 @@ def run(
     stderr: int | IO[str] | None = ...,
     interrupt_timeout: float | None = ...,
     terminate_timeout: float | None = ...,
+    install_permit: InstallEnvPermit | None = ...,
 ) -> bool: ...
 
 
@@ -132,6 +136,7 @@ def run(
     stderr: int | IO[str] | None = ...,
     interrupt_timeout: float | None = ...,
     terminate_timeout: float | None = ...,
+    install_permit: InstallEnvPermit | None = ...,
 ) -> str | bool: ...
 
 
@@ -148,6 +153,7 @@ def run(
     stderr: int | IO[str] | None = subprocess.STDOUT,
     interrupt_timeout: float | None = DEFAULT_INTERRUPT_TIMEOUT,
     terminate_timeout: float | None = DEFAULT_TERMINATE_TIMEOUT,
+    install_permit: InstallEnvPermit | None = None,
 ) -> str | bool:
     """Run a command-line program."""
 
@@ -184,15 +190,21 @@ def run(
 
     env = _clean_env(env)
 
+    popen_kwargs: dict[str, Any] = {
+        "silent": silent,
+        "env": env,
+        "stdout": stdout,
+        "stderr": stderr,
+        "interrupt_timeout": interrupt_timeout,
+        "terminate_timeout": terminate_timeout,
+    }
+    if install_permit is not None:
+        popen_kwargs["install_permit"] = install_permit
+
     try:
         return_code, output = popen(
             [cmd_path, *str_args],
-            silent=silent,
-            env=env,
-            stdout=stdout,
-            stderr=stderr,
-            interrupt_timeout=interrupt_timeout,
-            terminate_timeout=terminate_timeout,
+            **popen_kwargs,
         )
 
         if return_code not in success_codes:

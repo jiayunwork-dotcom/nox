@@ -20,8 +20,12 @@ import subprocess
 import sys
 from typing import IO, TYPE_CHECKING
 
+from nox._install_env import get_active_guard
+
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
+
+    from nox._install_env import InstallEnvPermit
 
 __all__ = [
     "DEFAULT_INTERRUPT_TIMEOUT",
@@ -84,6 +88,7 @@ def popen(
     stderr: int | IO[str] | None = subprocess.STDOUT,
     interrupt_timeout: float | None = DEFAULT_INTERRUPT_TIMEOUT,
     terminate_timeout: float | None = DEFAULT_TERMINATE_TIMEOUT,
+    install_permit: InstallEnvPermit | None = None,
 ) -> tuple[int, str]:
     if silent and stdout is not None:
         msg = (
@@ -95,7 +100,30 @@ def popen(
     if silent:
         stdout = subprocess.PIPE
 
-    proc = subprocess.Popen(args, env=env, stdout=stdout, stderr=stderr)
+    if install_permit is not None:
+        # Claim the one-time permit and compute the environment carrying the
+        # captured install-only values. This raises ValueError for forged,
+        # ended, concurrent or already-used permits before any process is
+        # started.
+        env = install_permit.authorize(env)
+        try:
+            proc = subprocess.Popen(args, env=env, stdout=stdout, stderr=stderr)
+        except BaseException:
+            # The process was never created (or Popen failed before returning);
+            # the permit stays reusable.
+            install_permit.launch_failed()
+            raise
+        # The child process now exists; the permit is consumed regardless of
+        # the exit code or later communication errors.
+        install_permit.launch_started()
+    else:
+        # Strip install-only environment variables for every other launch,
+        # including virtualenv creation/check commands that pass env=None and
+        # would otherwise inherit the outer environment directly.
+        guard = get_active_guard()
+        if guard is not None:
+            env = guard.strip_env(env)
+        proc = subprocess.Popen(args, env=env, stdout=stdout, stderr=stderr)
 
     try:
         out, _err = proc.communicate()

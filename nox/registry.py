@@ -20,6 +20,7 @@ import functools
 from typing import TYPE_CHECKING, Any, Callable, overload
 
 from ._decorators import Func
+from ._install_env import validate_install_only_env
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -53,6 +54,7 @@ def session_decorator(
     venv_backend: Any | None = ...,
     venv_params: Sequence[str] = ...,
     tags: Sequence[str] | None = ...,
+    install_only_env: Sequence[str] | tuple[str, ...] | None = ...,
     *,
     default: bool = ...,
     requires: Sequence[str] | None = ...,
@@ -69,11 +71,17 @@ def session_decorator(
     venv_backend: Any | None = None,
     venv_params: Sequence[str] = (),
     tags: Sequence[str] | None = None,
+    install_only_env: Sequence[str] | tuple[str, ...] | None = None,
     *,
     default: bool = True,
     requires: Sequence[str] | None = None,
 ) -> Func | Callable[[RawFunc | Func], Func]:
     """Designate the decorated function as a session."""
+    # Validate the option as early as possible -- including when the decorator
+    # factory is called with arguments but the resulting decorator has not yet
+    # been applied to a function.
+    install_only_env = validate_install_only_env(install_only_env)
+
     # If `func` is provided, then this is the decorator call with the function
     # being sent as part of the Python syntax (`@nox.session`).
     # If `func` is None, however, then this is a plain function call, and it
@@ -91,6 +99,7 @@ def session_decorator(
             venv_backend=venv_backend,
             venv_params=venv_params,
             tags=tags,
+            install_only_env=install_only_env,
             default=default,
             requires=requires,
         )
@@ -115,6 +124,7 @@ def session_decorator(
         venv_backend,
         venv_params,
         tags=tags,
+        install_only_env=install_only_env,
         default=default,
         requires=requires,
     )

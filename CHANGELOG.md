@@ -1,6 +1,17 @@
 # Changelog
 
 
+## Unreleased
+
+New features:
+
+* Add ``install_only_env`` to ``@nox.session`` for confining named environment
+  variables (such as private package index credentials) to individual install
+  commands via one-time ``session.install_env()`` permits. The option is
+  validated at decoration time and is supported on Linux with the
+  ``virtualenv`` backend only.
+
+
 ## 2025.05.01
 
 This is a bugfix release that primarily adds support for uv 0.7+. A few other

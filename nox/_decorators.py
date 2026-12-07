@@ -75,6 +75,7 @@ class Func(FunctionDecorator):
         venv_params: Sequence[str] = (),
         should_warn: Mapping[str, Any] | None = None,
         tags: Sequence[str] | None = None,
+        install_only_env: Sequence[str] | tuple[str, ...] | None = None,
         *,
         default: bool = True,
         requires: Sequence[str] | None = None,
@@ -87,6 +88,10 @@ class Func(FunctionDecorator):
         self.venv_params = venv_params
         self.should_warn = dict(should_warn or {})
         self.tags = list(tags or [])
+        # The public ``nox.session`` decorator validates and normalizes this
+        # value before constructing the Func; other internal callers pass
+        # an already-normalized tuple (or None).
+        self.install_only_env = install_only_env
         self.default = default
         self.requires = list(requires or [])
 
@@ -105,6 +110,7 @@ class Func(FunctionDecorator):
             self.venv_params,
             self.should_warn,
             self.tags,
+            self.install_only_env,
             default=self.default,
             requires=self._requires,
         )
@@ -160,6 +166,7 @@ class Call(Func):
             func.venv_params,
             func.should_warn,
             func.tags + param_spec.tags,
+            func.install_only_env,
             default=func.default,
             requires=func.requires,
         )

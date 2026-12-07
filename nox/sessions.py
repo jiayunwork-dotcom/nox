@@ -32,6 +32,12 @@ from typing import (
 
 import nox.command
 import nox.virtualenv
+from nox._install_env import (
+    InstallEnvPermit,
+    InstallOnlyEnvGuard,
+    install_only_env_scope,
+    prepare_install_only_guard,
+)
 from nox.logger import logger
 from nox.popen import DEFAULT_INTERRUPT_TIMEOUT, DEFAULT_TERMINATE_TIMEOUT
 from nox.virtualenv import (
@@ -59,7 +65,15 @@ if TYPE_CHECKING:
     from nox.command import ExternalType
     from nox.manifest import Manifest
 
-__all__ = ["Result", "Session", "SessionRunner", "Status", "nox"]
+__all__ = [
+    "InstallEnvPermit",
+    "InstallOnlyEnvGuard",
+    "Result",
+    "Session",
+    "SessionRunner",
+    "Status",
+    "nox",
+]
 
 
 def __dir__() -> list[str]:
@@ -256,6 +270,33 @@ class Session:
     def interactive(self) -> bool:
         """Returns True if Nox is being run in an interactive session or False otherwise."""
         return not self._runner.global_config.non_interactive and sys.stdin.isatty()
+
+    def install_env(self) -> InstallEnvPermit:
+        """Obtain a one-time permit for delivering install-only environment values.
+
+        This is only available on sessions decorated with
+        ``@nox.session(install_only_env=(...))`` and while the session is
+        executing. Pass the returned permit to
+        :meth:`install` or :meth:`run_install` via ``install_env=`` to give
+        that single install command the values captured from the outer
+        environment before the virtualenv was created.
+
+        Each permit can start at most one subprocess; reusing it while the
+        command is running or after it has started raises :class:`ValueError`.
+
+        Raises:
+            ValueError: if the session was not configured with
+                ``install_only_env`` or its execution has already ended.
+        """
+        guard = self._runner.install_only_guard
+        if guard is None:
+            msg = (
+                "session.install_env() requires the session to be decorated with "
+                "install_only_env=(...); this session does not restrict any "
+                "environment variables to install commands."
+            )
+            raise ValueError(msg)
+        return guard.issue_permit()
 
     def install_and_run_script(
         self,
@@ -486,6 +527,7 @@ class Session:
         stderr: int | IO[str] | None = subprocess.STDOUT,
         interrupt_timeout: float | None = DEFAULT_INTERRUPT_TIMEOUT,
         terminate_timeout: float | None = DEFAULT_TERMINATE_TIMEOUT,
+        install_env: InstallEnvPermit | None = None,
     ) -> Any | None:
         """Run a command in the install step.
 
@@ -530,6 +572,13 @@ class Session:
             them. Set to ``None`` to never send a kill signal.
             Default: ``0.2``
         :type terminate_timeout: float or None
+        :param install_env: A one-time permit obtained from
+            :meth:`install_env` for a session configured with
+            ``install_only_env``. When provided, the values captured for the
+            configured variable names are delivered to this command; the
+            permit is consumed when the subprocess starts. ``None`` (the
+            default) means no permit, so configured variables are stripped.
+        :type install_env: ~nox.sessions.InstallEnvPermit or None
         """
         if (
             self._runner.global_config.no_install
@@ -542,19 +591,22 @@ class Session:
             msg = "At least one argument required to run_install()"
             raise ValueError(msg)
 
-        return self._run(
-            *args,
-            env=env,
-            include_outer_env=include_outer_env,
-            silent=silent,
-            success_codes=success_codes,
-            log=log,
-            external=external,
-            stdout=stdout,
-            stderr=stderr,
-            interrupt_timeout=interrupt_timeout,
-            terminate_timeout=terminate_timeout,
-        )
+        run_kwargs: dict[str, Any] = {
+            "env": env,
+            "include_outer_env": include_outer_env,
+            "silent": silent,
+            "success_codes": success_codes,
+            "log": log,
+            "external": external,
+            "stdout": stdout,
+            "stderr": stderr,
+            "interrupt_timeout": interrupt_timeout,
+            "terminate_timeout": terminate_timeout,
+        }
+        if install_env is not None:
+            run_kwargs["install_env"] = install_env
+
+        return self._run(*args, **run_kwargs)
 
     def run_always(
         self,
@@ -569,6 +621,7 @@ class Session:
         stderr: int | IO[str] | None = subprocess.STDOUT,
         interrupt_timeout: float | None = DEFAULT_INTERRUPT_TIMEOUT,
         terminate_timeout: float | None = DEFAULT_TERMINATE_TIMEOUT,
+        install_env: InstallEnvPermit | None = None,
     ) -> Any | None:
         """This is an alias to ``run_install``, which better describes the use case.
 
@@ -587,6 +640,7 @@ class Session:
             stderr=stderr,
             interrupt_timeout=interrupt_timeout,
             terminate_timeout=terminate_timeout,
+            install_env=install_env,
         )
 
     def _run(
@@ -602,6 +656,7 @@ class Session:
         stderr: int | IO[str] | None,
         interrupt_timeout: float | None,
         terminate_timeout: float | None,
+        install_env: InstallEnvPermit | None = None,
     ) -> Any:
         """Like run(), except that it runs even if --install-only is provided."""
         # Legacy support - run a function given.
@@ -623,6 +678,25 @@ class Session:
         # Combine the env argument with our virtualenv's env vars.
         env = self.virtualenv._get_env(env or {}, include_outer_env=include_outer_env)
 
+        # Enforce install_only_env isolation for this session execution.
+        guard = self._runner.install_only_guard
+        if guard is not None:
+            if install_env is None:
+                # No permit: the guarded names must never reach the child,
+                # regardless of their source (outer env, session.env or the
+                # call's env mapping).
+                env = guard.strip_env(env)
+            elif not guard.owns_permit(install_env):
+                # Forged permits and permits from another session execution
+                # are rejected before any subprocess is started.
+                msg = (
+                    "The install_env permit is not valid for this session "
+                    "execution; obtain one with session.install_env()."
+                )
+                raise ValueError(msg)
+            # With a valid permit, the launch layer claims it and replaces
+            # the guarded values with the captured snapshot.
+
         # If --error-on-external-run is specified, error on external programs.
         if self._runner.global_config.error_on_external_run and external is None:
             external = "error"
@@ -637,20 +711,24 @@ class Session:
         if external is None:
             external = False
 
-        # Run a shell command.
-        return nox.command.run(
-            args,
-            env=env,
-            paths=self.bin_paths,
-            silent=silent,
-            success_codes=success_codes,
-            log=log,
-            external=external,
-            stdout=stdout,
-            stderr=stderr,
-            interrupt_timeout=interrupt_timeout,
-            terminate_timeout=terminate_timeout,
-        )
+        # Run a shell command. Only forward a permit when one was supplied so
+        # that ordinary command calls keep their exact launch signature.
+        run_kwargs: dict[str, Any] = {
+            "env": env,
+            "paths": self.bin_paths,
+            "silent": silent,
+            "success_codes": success_codes,
+            "log": log,
+            "external": external,
+            "stdout": stdout,
+            "stderr": stderr,
+            "interrupt_timeout": interrupt_timeout,
+            "terminate_timeout": terminate_timeout,
+        }
+        if install_env is not None:
+            run_kwargs["install_permit"] = install_env
+
+        return nox.command.run(args, **run_kwargs)
 
     def conda_install(
         self,
@@ -776,6 +854,7 @@ class Session:
         stderr: int | IO[str] | None = subprocess.STDOUT,
         interrupt_timeout: float | None = DEFAULT_INTERRUPT_TIMEOUT,
         terminate_timeout: float | None = DEFAULT_TERMINATE_TIMEOUT,
+        install_env: InstallEnvPermit | None = None,
     ) -> None:
         """Install invokes `pip`_ to install packages inside of the session's
         virtualenv.
@@ -798,6 +877,14 @@ class Session:
             session.install('-e', '.')
 
         Additional keyword args are the same as for :meth:`run`.
+
+        When the session was declared with
+        ``@nox.session(install_only_env=(...))``, the configured credential
+        variables are stripped from this install command unless a one-time
+        permit from :meth:`install_env` is passed via ``install_env``::
+
+            permit = session.install_env()
+            session.install('my-private-package', install_env=permit)
 
         .. warning::
 
@@ -844,20 +931,23 @@ class Session:
             cmd = ["uv", "pip", "install"]
         else:
             cmd = ["python", "-m", "pip", "install"]
-        self._run(
-            *cmd,
-            *args,
-            env=env,
-            include_outer_env=include_outer_env,
-            external="error",
-            silent=silent,
-            success_codes=success_codes,
-            log=log,
-            stdout=stdout,
-            stderr=stderr,
-            interrupt_timeout=interrupt_timeout,
-            terminate_timeout=terminate_timeout,
-        )
+
+        run_kwargs: dict[str, Any] = {
+            "env": env,
+            "include_outer_env": include_outer_env,
+            "external": "error",
+            "silent": silent,
+            "success_codes": success_codes,
+            "log": log,
+            "stdout": stdout,
+            "stderr": stderr,
+            "interrupt_timeout": interrupt_timeout,
+            "terminate_timeout": terminate_timeout,
+        }
+        if install_env is not None:
+            run_kwargs["install_env"] = install_env
+
+        self._run(*cmd, *args, **run_kwargs)
 
     def notify(
         self,
@@ -937,6 +1027,10 @@ class SessionRunner:
         self.posargs: list[str] = global_config.posargs[:]
         self.result: Result | None = None
         self.multi = multi
+        # The install_only_env guard for the current execution, created in
+        # execute() before the virtualenv is created or checked. None means the
+        # session did not opt into install-only environment isolation.
+        self.install_only_guard: InstallOnlyEnvGuard | None = None
 
         if getattr(func, "parametrize", None):
             self.multi = True
@@ -1094,7 +1188,14 @@ class SessionRunner:
         try:
             cwd = os.path.realpath(os.path.dirname(self.global_config.noxfile))
 
-            with _chdir(cwd):
+            # Validate platform/backend support and snapshot the configured
+            # credential values from os.environ before the virtualenv is
+            # created or checked (both of which launch subprocesses).
+            self.install_only_guard = prepare_install_only_guard(
+                self.global_config, self.func
+            )
+
+            with install_only_env_scope(self.install_only_guard), _chdir(cwd):
                 self._create_venv()
                 session = Session(self)
                 session.env["NOX_CURRENT_SESSION"] = session.name

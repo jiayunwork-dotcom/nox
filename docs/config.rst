@@ -464,6 +464,19 @@ class.
     :members:
     :undoc-members:
 
+.. _session-install-only-env:
+
+Restricting environment variables to install commands
+------------------------------------------------------
+
+Sessions can mark selected environment variables (such as credentials for a
+private package index) as ``install_only_env``. The values are captured once
+before the virtualenv is created, stripped from every other subprocess, and
+delivered to a single ``session.install`` or ``session.run_install`` call
+through a one-time permit from :meth:`Session.install_env`. See
+:ref:`the usage guide <install-only-env>` for the full contract and a
+private-index Noxfile recipe.
+
 The pyproject.toml helpers
 --------------------------
 

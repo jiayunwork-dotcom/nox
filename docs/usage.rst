@@ -384,6 +384,133 @@ Would run both ``install`` commands, but skip the ``run`` command:
     nox > Session tests was successful.
 
 
+.. _install-only-env:
+
+Restricting private package index credentials to install commands
+-----------------------------------------------------------------
+
+When CI installs dependencies from a private package index, the credentials
+(an authenticated ``PIP_INDEX_URL``/``PIP_EXTRA_INDEX_URL``, or a dedicated
+token variable) are usually present in the outer environment. By default Nox
+passes the environment to every subprocess it launches, including the test
+commands and the commands that create or check the virtualenv, which means a
+credential could be visible to processes that do not need it.
+
+The ``install_only_env`` argument of :func:`@nox.session <nox.session>` names
+the environment variables that should be treated as install-only
+credentials:
+
+.. code-block:: python
+
+    import nox
+
+    @nox.session(
+        install_only_env=("PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL")
+    )
+    def tests(session: nox.Session) -> None:
+        # Credential variables are stripped from this command.
+        session.run("pytest")
+
+        # Each install command that needs the credentials receives its own
+        # one-time permit.
+        permit = session.install_env()
+        session.install("my-private-package", install_env=permit)
+
+        permit = session.install_env()
+        session.install("-r", "requirements-private.txt", install_env=permit)
+
+The value must be a non-empty tuple of distinct, non-empty strings that
+contain neither ``=`` nor a NUL character; invalid values are rejected with
+``ValueError`` while the Noxfile is being decorated. Omitting the argument or
+passing ``None`` keeps the default behavior.
+
+This feature is only supported on Linux with the ``virtualenv`` backend (the
+default). On another platform, or with another backend such as ``venv``,
+``uv``, ``conda``/``mamba``/``micromamba`` or ``--no-venv``/``python=False``,
+the session is rejected with ``ValueError`` before any session subprocess is
+started.
+
+For each execution of an enabled session, Nox snapshots the values of the
+listed names that already exist in ``os.environ`` *before* the virtual
+environment is created or checked. From that point on, none of the listed
+keys are visible to:
+
+- virtual environment creation and interpreter-check subprocesses;
+- :meth:`session.run <nox.sessions.Session.run>`;
+- :meth:`session.run_always <nox.sessions.Session.run_always>` and
+  :meth:`session.run_install <nox.sessions.Session.run_install>` without a
+  permit;
+- :meth:`session.install <nox.sessions.Session.install>` without a permit.
+
+This holds even when the same names are set in the outer environment, in
+``session.env`` or in the ``env`` mapping passed to the command. All other
+variables are merged exactly as before, and neither the mappings passed by the
+Noxfile nor ``os.environ`` are modified.
+
+An enabled session obtains a fresh, one-time permit with
+``permit = session.install_env()`` while it is executing; calling it on a
+session without ``install_only_env`` or after the session has finished raises
+``ValueError``. The captured values are delivered to exactly one install
+command by passing the permit as ``install_env=permit`` to
+:meth:`session.install <nox.sessions.Session.install>` or
+:meth:`session.run_install <nox.sessions.Session.run_install>` (the
+``run_always`` alias accepts it as well). Names that were absent from the
+outer environment at capture time are still not passed, even when
+``include_outer_env=False`` is combined with an ``env`` mapping that provides
+the same name. ``install_env=None`` (the default) means no permit, so the
+listed variables stay stripped.
+
+Permits enforce strict one-shot, concurrency-safe delivery:
+
+- A single permit starts at most one subprocess. Reusing it while that
+  subprocess is running, or after it has started (including when it exits
+  non-zero), raises ``ValueError`` immediately.
+- Forged permits, permits issued by another session execution, and permits
+  from an already ended session are rejected with ``ValueError``.
+- If the program cannot be found or an error occurs before the child process
+  is created, the permit is not consumed and can be used again.
+- Commands launched with a different permit or with no permit are unaffected
+  while one permit is in use.
+
+The usual ``--no-install`` skip conditions still apply to
+``session.install`` and ``session.run_install``; a skipped call does not
+consume the permit.
+
+A typical CI Noxfile therefore reads the credential from the CI environment
+(e.g. a secret exposed as ``PIP_INDEX_URL`` or a custom token variable),
+keeps it away from all other commands, and hands it to each private-index
+install through a permit:
+
+.. code-block:: python
+
+    import nox
+
+    @nox.session(install_only_env=("PIP_INDEX_URL",))
+    def release_tests(session: nox.Session) -> None:
+        permit = session.install_env()
+        session.install("private-wheel", install_env=permit)
+
+        # This command never sees PIP_INDEX_URL.
+        session.run("pytest")
+
+For a custom install command that reads a token variable directly, list that
+variable name and deliver it with ``session.run_install``:
+
+.. code-block:: python
+
+    @nox.session(install_only_env=("PRIVATE_INDEX_TOKEN",))
+    def build(session: nox.Session) -> None:
+        permit = session.install_env()
+        session.run_install(
+            "python",
+            "-m",
+            "pip",
+            "install",
+            "my-private-package",
+            install_env=permit,
+        )
+
+
 Forcing non-interactive behavior
 --------------------------------
 
